@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from .config import load_belge_config
+from .config import ConfigHatasi, load_belge_config
 from .lines import Line
 
 # Belge tipine özel sabitler configs/vergi-fisi.yaml'dan gelir (configure() ile yüklenir, dosyanın sonunda).
@@ -22,6 +22,8 @@ _KDV_BASLIK = _KDV_BITIS = _URUN_TABLO_SONU = _URUN_ATLA = _SLIP_TUTAR = _SLIP_T
 _KDV_TUTAR_SUTUNU = _KDV_TOPLAM_SUTUNU = ""
 _EARSIV_SUTUNU: list = []
 _TABLO_ORANLARI: tuple = ()
+_TARIH_SIRA = ""  # "GG-AA" | "AA-GG" (configure ile yüklenir)
+_BELGE_NO_RE = _BELGE_NO_ETIKET_RE = _BELGE_NO_SAYI_RE = None  # configure ile yüklenir
 
 _TR = str.maketrans("İıŞşĞğÜüÖöÇçi", "IISSGGUUOOCCI")
 
@@ -37,7 +39,28 @@ def _load_vkn_map():
 VKN_MAP = _load_vkn_map()
 
 _AMOUNT_RE = re.compile(r"(-?)(\d{1,3}(?:[.,]\d{3})+|\d+)[.,](\d{2})(?!\d)")
-_RATE_RE = re.compile(r"[%$]\s*[:.]?\s*([\dO]{1,2})(?![\dA-Z])")  # "%1", "%01", "% :1", "%2O"
+_RATE_ONDE = re.compile(r"[%$]\s*[:.]?\s*([\dO]{1,2})(?![\dA-Z])")  # "%1", "%01", "% :1", "%2O"
+# "10%", "20 %", "1O%"; O yalnızca rakam komşusuysa OCR harfidir ("ISKONTO %10" -> oran yok, "ISKONTO10%" -> 10)
+_RATE_SONDA = re.compile(r"(?<![\d.,])(?<!\dO)(\d[\dO]?|O\d)\s*%")
+
+
+class _OranRe:
+    """Oran biçimlerinin (oran_bicimi) birleşimi; grup 1 = oran rakamları.
+    search: satırda konumu en soldaki eşleşme (eşitlikte listede önce gelen kalıp)."""
+
+    def __init__(self, kaliplar):
+        self.kaliplar = kaliplar
+
+    def search(self, s):
+        bulunan = [m for k in self.kaliplar if (m := k.search(s))]
+        return min(bulunan, key=lambda m: m.start(), default=None)
+
+    def fullmatch(self, s):
+        return next((m for k in self.kaliplar if (m := k.fullmatch(s))), None)
+
+
+_RATE_RE = _OranRe([_RATE_ONDE])  # configure() oran_bicimi ayarına göre yeniden kurar
+_ORAN_BICIMLERI = {"onde": [_RATE_ONDE], "sonda": [_RATE_SONDA], "ikisi": [_RATE_ONDE, _RATE_SONDA]}
 
 
 def norm(s: str) -> str:
@@ -199,16 +222,22 @@ def _find_date(c: str):
     pats = [r"TAR[I1]H\W*(\d{2})[./-](\d{2})[./-](\d{4}|\d{2})", r"(\d{2})[./-](\d{2})[./-](\d{4})",
             r"(\d{4})-(\d{2})-(\d{2})"]
     for p in pats:
-        for m in re.finditer(p, c):
-            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if d > 1900:  # ISO: yıl-ay-gün
-                d, y = y, d
-            if y < 100:
-                y += 2000
-            try:
-                return date(y, mo, d)
-            except ValueError:
-                continue
+        m = re.search(p, c)  # her kalıbın ilk eşleşmesi; geçersizse sonraki tarihe (vade vb.) kayılmaz: belirsizlik = tarih yok
+        if not m:
+            continue
+        a, b, c3 = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if a > 1900:  # ISO: yıl-ay-gün (sıra ayarından bağımsız)
+            y, mo, d = a, b, c3
+        elif _TARIH_SIRA == "AA-GG":
+            mo, d, y = a, b, c3
+        else:
+            d, mo, y = a, b, c3
+        if y < 100:
+            y += 2000
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            return None
     return None
 
 
@@ -222,14 +251,14 @@ def _find_time(c: str):
 
 def _find_fis_no(c: str):
     # 'FIS NOCO38': rakam içindeki O/C harfleri 0 okunmuş
-    m = re.search(r"F[I1T]S\W*N[O0]\W*([\dOC]{1,6})(?![A-Z])", c)
+    m = _BELGE_NO_RE.search(c)
     if m and re.search(r"\d", m.group(1)):
         return re.sub(r"[OC]", "0", m.group(1))
     # 'FISNO TARIH:04/04/2024 :0090' (satırlar birleşmiş): aynı satırdaki tarih/saat dışı son numara
     for part in c.split("|"):
-        if re.search(r"F[I1T]S\W*N[O0]", part):
+        if _BELGE_NO_ETIKET_RE.search(part):
             rest = re.sub(r"\d{2}[./-]\d{2}[./-]\d{2,4}|\d{2}:\d{2}(:\d{2})?", "", part)
-            nums = re.findall(r"(?<!\d)(\d{1,6})(?!\d)", rest)
+            nums = _BELGE_NO_SAYI_RE.findall(rest)
             if nums:
                 return nums[-1]
     return None
@@ -267,28 +296,64 @@ def _amount_only(ln: Line) -> bool:
                or not re.search(r"[A-Za-z]{2,}", b.text) for b in ln.boxes)
 
 
+def _sutun_sec(lines, i, am, sutun, ust=None):
+    """lines[i] satırındaki tutar listesinden (x, tutar, alt) ayarlanan sütunun tutarı; bulunamazsa None.
+
+    sutun: -1 en sağdaki (varsayılan), n>0 soldan n. (1'den başlar), n<0 sağdan |n|.; sayma OCR kutusu başınadır
+    (kutu başına en sağdaki tutar; "TOPLAM *100,00 *120,00" tek kutuysa tek tutardır, sutun: 2 -> None).
+    Ya da (başlık regex'i, başlık satırı regex'i, tolerans): başlık satırı i'nin üstündeki en yakın eşleşen satırdır,
+    tutar x'i başlık kutusuna en yakın olandır ve kayma en çok başlık genişliği x tolerans olabilir.
+    ust: başlık araması bu satırın üstünden başlar (varsayılan i; komşu satıra düşen tutarda etiket/tutar satırlarından
+    küçüğü verilir, etiket satırının kendisi başlık sayılmasın).
+    Ayarlanan sütun yoksa tahmin yürütülmez (None)."""
+    if sutun == -1:
+        return am[-1][1]
+    if isinstance(sutun, int):
+        k = sutun - 1 if sutun > 0 else sutun
+        return am[k][1] if -len(am) <= k < len(am) else None
+    baslik_rx, satir_rx, tolerans = sutun
+    for h in range((i if ust is None else ust) - 1, -1, -1):
+        if satir_rx.search(compact(lines[h].text)):
+            kutular = [b for b in lines[h].boxes if baslik_rx.search(compact(b.text))]
+            if len(kutular) != 1:
+                return None
+            en_yakin = min(am, key=lambda a: abs(a[0] - kutular[0].cx))
+            # Hedef sütun satırda boşsa komşu sütunun tutarı alınmaz: kayma başlık genişliği x tolerans'ı aşamaz
+            if abs(en_yakin[0] - kutular[0].cx) > tolerans * kutular[0].w:
+                return None
+            return en_yakin[1]
+    return None
+
+
 def _labeled_amount(lines, pred):
-    """Etiketi pred'i sağlayan ilk satırın en sağdaki tutarı.
+    """Etiketi pred'i sağlayan ilk satırın tutarı (varsayılan en sağdaki; pred.sutun ile değişir).
 
     Kıvrık/eğik fişte tutar bir alt ya da üst satıra düşebilir: etiketin satırında
     tutar yoksa, dikeyde en yakın ve sadece tutardan oluşan komşu satıra bakılır.
     """
+    sutun = getattr(pred, "sutun", -1)
     for i, ln in enumerate(lines):
         if not pred(compact(ln.text)):
             continue
         am = line_amounts(ln)
         if am:
-            return am[-1][1]
+            v = _sutun_sec(lines, i, am, sutun)
+            if v is None:
+                continue
+            return v
         # "TOPKDV 12:49": ayraç ':' okunmuş (sadece etiketli satırda; saatle karışmasın diye genelde değil)
+        # Tek tutar sütun 1 ya da son sütundur; başka sütun/başlık hizası ayarlıysa yedek kullanılmaz.
         m = re.search(r"(?<![\d:])(\d{1,6})[:;](\d{2})$", ln.text.strip())
-        if m and len(ln.boxes) >= 2:
+        if m and len(ln.boxes) >= 2 and sutun in (1, -1):
             return float(f"{m.group(1)}.{m.group(2)}")
         order = (i + 1, i - 1) if _split_direction(lines) == "next" else (i - 1, i + 1)
         for j in order:
             if 0 <= j < len(lines) and _amount_only(lines[j]):
                 a = line_amounts(lines[j])
                 if a:
-                    return a[-1][1]
+                    v = _sutun_sec(lines, j, a, sutun, ust=min(i, j))
+                    if v is not None:
+                        return v
     return None
 
 
@@ -355,7 +420,24 @@ def _make_rule(d: dict):
 
     def rule(c):
         return any(p(c) for p in pos) and not (ex and ex.search(c)) and not (no_rate and _RATE_RE.search(c))
+    rule.sutun = _sutun_ayari(d)
     return rule
+
+
+def _sutun_ayari(d: dict):
+    """Kuraldaki `sutun` ayarı: tam sayı (!=0) ya da {baslik, satir[, tolerans]}; yoksa -1 (en sağdaki)."""
+    s = d.get("sutun", -1)
+    ad = d.get("ad") or d.get("regex") or d.get("match") or d.get("icerir") or "?"
+    if isinstance(s, dict) and {"baslik", "satir"} <= set(s) <= {"baslik", "satir", "tolerans"}:
+        tol = s.get("tolerans", 1.0)
+        if "tolerans" in s and (isinstance(tol, bool) or not isinstance(tol, (int, float)) or tol <= 0):
+            raise ConfigHatasi(f"etiket kuralı {ad!r}: sutun.tolerans pozitif sayı olmalı ({tol!r}); "
+                               "başlık kutusu genişliğinin katı")
+        return (_regex(s["baslik"], f"{ad}.sutun.baslik"), _regex(s["satir"], f"{ad}.sutun.satir"), float(tol))
+    if isinstance(s, int) and not isinstance(s, bool) and s != 0:
+        return s
+    raise ConfigHatasi(f"etiket kuralı {ad!r}: sutun geçersiz ({s!r}); sıfırdan farklı tam sayı ya da "
+                     "{baslik: regex, satir: regex[, tolerans: sayı]} olmalı")
 
 
 def _is_toplam(c):
@@ -737,33 +819,166 @@ def _slip_amount(lines):
     return None
 
 
+_SAYI = (int, float)
+# Zorunlu config anahtarları ve türleri (iç içe sözlük = bölüm). tarih.sira opsiyoneldir (yoksa GG-AA);
+# tarih ve belge_no bölümlerinde bilinmeyen anahtar hatadır (bkz. _SIKI_BOLUMLER).
+_SEMA = {
+    "oranlar": list, "tolerans": _SAYI, "oran_bicimi": str,
+    "esikler": {"urun_fark": _SAYI, "kdv_oran_tol": _SAYI, "satir_basina_tol": _SAYI, "satir_birlestirme": _SAYI},
+    "tarih": {},
+    "belge_no": {"etiketler": list, "hane": int},
+    "toplam_etiketleri": list, "topkdv_etiketleri": list, "odeme_satiri": dict,
+    "firma_haric": str,
+    "kdv_tablosu": {"baslik": str, "tutar_sutunu": str, "toplam_sutunu": str, "bitis": str},
+    "urun_satirlari": {"tablo_sonu": str, "e_arsiv_sutunu": list, "atla": str, "adet_oran": str,
+                       "tablo_oranlari": list},
+    "slip": {"isaretler": str, "tutar": str, "tutar_haric": str},
+    "markalar": list, "bankalar": list, "kart_programlari": list,
+}
+_LISTE_DOLU = {"oranlar", "belge_no.etiketler", "toplam_etiketleri", "topkdv_etiketleri",
+               "urun_satirlari.e_arsiv_sutunu"}  # boş liste anlamsız ya da her satırı eşleştirir
+_TUR_ADI = {str: "metin", list: "liste", dict: "bölüm (anahtar: değer)", int: "tam sayı", _SAYI: "sayı"}
+_KURAL_ANAHTARLARI = {"ad", "regex", "match", "icerir", "yakin", "haric", "oran_yok", "sutun"}
+
+
+# Bilinmeyen anahtarın (yazım hatası) sessizce yok sayılmadığı bölümler ve bu bölümlerde yazılabilen opsiyonel anahtarlar
+_SIKI_BOLUMLER = {"tarih", "belge_no"}
+_OPSIYONEL = {"tarih": {"sira"}}
+
+
+def _sema_gez(sema, d, onek, hatalar):
+    bolum = onek[:-1]
+    if bolum in _SIKI_BOLUMLER:
+        gecerli = set(sema) | _OPSIYONEL.get(bolum, set())
+        for k in d:
+            if k not in gecerli:
+                hatalar.append(f"{bolum}.{k}: bilinmeyen anahtar (geçerli: {', '.join(sorted(gecerli))})")
+    for k, tur in sema.items():
+        yol = onek + k
+        if k not in d:
+            hatalar.append(f"{yol}: eksik anahtar")
+            continue
+        v = d[k]
+        if isinstance(tur, dict):
+            if isinstance(v, dict):
+                _sema_gez(tur, v, yol + ".", hatalar)
+            else:
+                hatalar.append(f"{yol}: {_TUR_ADI[dict]} olmalı (boş bırakılmış olabilir)")
+        elif isinstance(v, bool) or not isinstance(v, tur):
+            hatalar.append(f"{yol}: {_TUR_ADI[tur]} olmalı (bulunan: {v!r:.40})")
+        elif tur is str and not v.strip():
+            hatalar.append(f"{yol}: boş olamaz")
+        elif tur is list and not v and yol in _LISTE_DOLU:
+            hatalar.append(f"{yol}: en az bir öğe içermeli")
+
+
+def _regex(deger, yol):
+    """Boş olmayan, derlenebilir regex; aksi halde anahtar yoluyla ConfigHatasi."""
+    if not isinstance(deger, str) or not deger.strip():
+        raise ConfigHatasi(f"{yol}: boş olamaz (metin olmalı; kuralı kaldırmak için anahtarı silin)")
+    try:
+        return re.compile(deger)
+    except re.error as e:
+        raise ConfigHatasi(f"{yol}: geçersiz regex {deger!r} ({e})") from None
+
+
+def _kural_dogrula(d, yol):
+    """Etiket kuralı: bilinen anahtarlar, en az bir olumlu koşul, dolu ve derlenebilir regex'ler."""
+    if not isinstance(d, dict):
+        raise ConfigHatasi(f"{yol}: kural anahtar: değer bölümü olmalı")
+    bilinmeyen = set(d) - _KURAL_ANAHTARLARI
+    if bilinmeyen:
+        raise ConfigHatasi(f"{yol}: bilinmeyen anahtar {sorted(bilinmeyen)} (geçerli: {sorted(_KURAL_ANAHTARLARI)})")
+    if not ({"regex", "match", "icerir", "yakin"} & set(d)):
+        raise ConfigHatasi(f"{yol}: en az bir koşul gerekli (regex, match, icerir ya da yakin)")
+    for k in ("regex", "match", "haric"):
+        if k in d:
+            _regex(d[k], f"{yol}.{k}")
+    if "icerir" in d and (not isinstance(d["icerir"], str) or not d["icerir"]):
+        raise ConfigHatasi(f"{yol}.icerir: boş olamaz")
+    if "yakin" in d:
+        y = d["yakin"]
+        if not (isinstance(y, dict) and isinstance(y.get("kelime"), str) and y["kelime"]
+                and isinstance(y.get("mesafe"), int) and not isinstance(y["mesafe"], bool) and y["mesafe"] >= 0):
+            raise ConfigHatasi(f"{yol}.yakin: {{kelime: metin, mesafe: tam sayı}} olmalı")
+    if "ad" in d and not isinstance(d["ad"], str):
+        raise ConfigHatasi(f"{yol}.ad: metin olmalı")
+    if "oran_yok" in d and not isinstance(d["oran_yok"], bool):
+        raise ConfigHatasi(f"{yol}.oran_yok: true/false olmalı")
+
+
+def _derle(cfg):
+    """Config sözlüğünü doğrular ve parser durumuna çevirir: {modül_değişkeni: değer}.
+    Modül durumuna DOKUNMAZ; geçersizse ConfigHatasi (hepsi ya da hiçbiri)."""
+    if not isinstance(cfg, dict):
+        raise ConfigHatasi("Config anahtar: değer sözlüğü olmalı")
+    hatalar = []
+    _sema_gez(_SEMA, cfg, "", hatalar)
+    if hatalar:
+        raise ConfigHatasi("Config geçersiz:\n  - " + "\n  - ".join(hatalar))
+
+    y = {}
+    if not all(isinstance(r, int) and not isinstance(r, bool) for r in cfg["oranlar"]):
+        raise ConfigHatasi("oranlar: tam sayı listesi olmalı")
+    if cfg["belge_no"]["hane"] < 1:
+        raise ConfigHatasi("belge_no.hane: en az 1 olmalı")
+    if cfg["oran_bicimi"] not in _ORAN_BICIMLERI:
+        raise ConfigHatasi(f"oran_bicimi geçersiz: {cfg['oran_bicimi']!r} ({' | '.join(_ORAN_BICIMLERI)} olmalı)")
+    sira = cfg["tarih"].get("sira", "GG-AA")
+    if sira not in ("GG-AA", "AA-GG"):
+        raise ConfigHatasi(f"tarih.sira geçersiz: {sira!r} (GG-AA ya da AA-GG olmalı)")
+
+    for anahtar, ad in (("toplam_etiketleri", "toplam"), ("topkdv_etiketleri", "topkdv")):
+        for i, k in enumerate(cfg[anahtar]):
+            _kural_dogrula(k, f"{anahtar}[{i}]")
+        if not any(isinstance(k, dict) and k.get("ad") == ad for k in cfg[anahtar]):
+            raise ConfigHatasi(f"{anahtar}: 'ad: {ad}' adlı bir kural gerekli")
+    _kural_dogrula(cfg["odeme_satiri"], "odeme_satiri")
+    for anahtar, alan in (("markalar", "unvan"), ("bankalar", "ad"), ("kart_programlari", "ad")):
+        for i, m in enumerate(cfg[anahtar]):
+            if not (isinstance(m, dict) and isinstance(m.get(alan), str) and m.get(alan)):
+                raise ConfigHatasi(f"{anahtar}[{i}]: {{regex: metin, {alan}: metin}} olmalı")
+            _regex(m.get("regex"), f"{anahtar}[{i}].regex")
+    kt, us, sl, bn = cfg["kdv_tablosu"], cfg["urun_satirlari"], cfg["slip"], cfg["belge_no"]
+    if not all(isinstance(x, str) and x for x in us["tablo_oranlari"]):
+        raise ConfigHatasi("urun_satirlari.tablo_oranlari: tırnak içinde metin listesi olmalı (örn. ['0', '1'])")
+
+    y["RATES"], y["TOL"], y["_TH"] = tuple(cfg["oranlar"]), cfg["tolerans"], dict(cfg["esikler"])
+    y["KNOWN_BRANDS"] = [(m["regex"], m["unvan"]) for m in cfg["markalar"]]
+    y["BANKS"] = [(m["regex"], m["ad"]) for m in cfg["bankalar"]]
+    y["CARD_PROGRAMS"] = [(m["regex"], m["ad"]) for m in cfg["kart_programlari"]]
+    y["_RULES"] = {d["ad"]: _make_rule(d) for d in cfg["toplam_etiketleri"] + cfg["topkdv_etiketleri"] if "ad" in d}
+    y["_RULES"]["odeme"] = _make_rule(cfg["odeme_satiri"])
+    y["TOPLAM_LABELS"] = [_make_rule(d) for d in cfg["toplam_etiketleri"]]
+    y["TOPKDV_LABELS"] = [_make_rule(d) for d in cfg["topkdv_etiketleri"]]
+    y["_NOT_FIRMA"] = _regex(cfg["firma_haric"], "firma_haric")
+    y["_KDV_BASLIK"], y["_KDV_BITIS"] = _regex(kt["baslik"], "kdv_tablosu.baslik"), _regex(kt["bitis"], "kdv_tablosu.bitis")
+    y["_KDV_TUTAR_SUTUNU"], y["_KDV_TOPLAM_SUTUNU"] = kt["tutar_sutunu"], kt["toplam_sutunu"]
+    y["_URUN_TABLO_SONU"] = _regex(us["tablo_sonu"], "urun_satirlari.tablo_sonu")
+    y["_URUN_ATLA"] = _regex(us["atla"], "urun_satirlari.atla")
+    y["_EARSIV_SUTUNU"] = [_regex(x, f"urun_satirlari.e_arsiv_sutunu[{i}]") for i, x in enumerate(us["e_arsiv_sutunu"])]
+    y["_TABLO_ORANLARI"] = tuple(us["tablo_oranlari"])
+    y["_QTY_RATE_RE"] = _regex(r"X\s*\d+[.,]\d{2}\s*\S?(" + us["adet_oran"] + r")\s+\d{7,13}", "urun_satirlari.adet_oran")
+    y["_SLIP_RE"] = _regex(sl["isaretler"], "slip.isaretler")
+    y["_SLIP_TUTAR"], y["_SLIP_TUTAR_HARIC"] = _regex(sl["tutar"], "slip.tutar"), _regex(sl["tutar_haric"], "slip.tutar_haric")
+    y["_TARIH_SIRA"] = sira
+    y["_RATE_RE"] = _OranRe(_ORAN_BICIMLERI[cfg["oran_bicimi"]])
+    etiketler = [_regex(x, f"belge_no.etiketler[{i}]") and x for i, x in enumerate(bn["etiketler"])]
+    etiket = "|".join(f"(?:{x})" for x in etiketler)
+    hane = bn["hane"]
+    y["_BELGE_NO_ETIKET_RE"] = re.compile(etiket)
+    y["_BELGE_NO_RE"] = re.compile(rf"(?:{etiket})\W*([\dOC]{{1,{hane}}})(?![A-Z])")
+    y["_BELGE_NO_SAYI_RE"] = re.compile(rf"(?<!\d)(\d{{1,{hane}}})(?!\d)")
+    return y
+
+
 def configure(cfg=None):
-    """Belge config'ini yükler (None: varsayılan configs/vergi-fisi.yaml; yol ya da sözlük de verilebilir)."""
-    global RATES, TOL, KNOWN_BRANDS, BANKS, CARD_PROGRAMS, _TH, _RULES, TOPLAM_LABELS, TOPKDV_LABELS
-    global _NOT_FIRMA, _KDV_BASLIK, _KDV_BITIS, _URUN_TABLO_SONU, _URUN_ATLA, _SLIP_RE, _SLIP_TUTAR
-    global _SLIP_TUTAR_HARIC, _KDV_TUTAR_SUTUNU, _KDV_TOPLAM_SUTUNU, _EARSIV_SUTUNU, _TABLO_ORANLARI, _QTY_RATE_RE
+    """Belge config'ini yükler (None: varsayılan configs/vergi-fisi.yaml; yol ya da sözlük de verilebilir).
+    Önce tamamı doğrulanır ve derlenir, sonra tek adımda uygulanır: hata olursa (ConfigHatasi) eski ayarlar
+    olduğu gibi kalır."""
     if not isinstance(cfg, dict):
         cfg = load_belge_config(cfg)
-    RATES = tuple(cfg["oranlar"])
-    TOL = cfg["tolerans"]
-    _TH = dict(cfg["esikler"])
-    KNOWN_BRANDS = [(m["regex"], m["unvan"]) for m in cfg["markalar"]]
-    BANKS = [(m["regex"], m["ad"]) for m in cfg["bankalar"]]
-    CARD_PROGRAMS = [(m["regex"], m["ad"]) for m in cfg["kart_programlari"]]
-    _RULES = {d["ad"]: _make_rule(d) for d in cfg["toplam_etiketleri"] + cfg["topkdv_etiketleri"] if "ad" in d}
-    _RULES["odeme"] = _make_rule(cfg["odeme_satiri"])
-    TOPLAM_LABELS = [_make_rule(d) for d in cfg["toplam_etiketleri"]]
-    TOPKDV_LABELS = [_make_rule(d) for d in cfg["topkdv_etiketleri"]]
-    _NOT_FIRMA = re.compile(cfg["firma_haric"])
-    kt, us, sl = cfg["kdv_tablosu"], cfg["urun_satirlari"], cfg["slip"]
-    _KDV_BASLIK, _KDV_BITIS = re.compile(kt["baslik"]), re.compile(kt["bitis"])
-    _KDV_TUTAR_SUTUNU, _KDV_TOPLAM_SUTUNU = kt["tutar_sutunu"], kt["toplam_sutunu"]
-    _URUN_TABLO_SONU, _URUN_ATLA = re.compile(us["tablo_sonu"]), re.compile(us["atla"])
-    _EARSIV_SUTUNU = [re.compile(x) for x in us["e_arsiv_sutunu"]]
-    _TABLO_ORANLARI = tuple(us["tablo_oranlari"])
-    _QTY_RATE_RE = re.compile(r"X\s*\d+[.,]\d{2}\s*\S?(" + us["adet_oran"] + r")\s+\d{7,13}")
-    _SLIP_RE = re.compile(sl["isaretler"])
-    _SLIP_TUTAR, _SLIP_TUTAR_HARIC = re.compile(sl["tutar"]), re.compile(sl["tutar_haric"])
+    globals().update(_derle(cfg))
 
 
 configure()

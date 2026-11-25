@@ -13,14 +13,37 @@ esikler:
   satir_basina_tol: 0.02 # ürün satırlarından çıkan KDV dağılımı için satır başına tolerans
   satir_birlestirme: 0.55 # OCR kutularını aynı satıra almak için ortanca yükseklik çarpanı
 
+# KDV oranı yazımı: onde ("%10", fiş), sonda ("10%") ya da ikisi (ikisi de kabul edilir).
+oran_bicimi: onde
+
+# Tarih: gg/aa/yyyy sırası. GG-AA (varsayılan, fiş) ya da AA-GG (ABD biçimi). ISO (yyyy-aa-gg) her ikisinde aynı.
+# Sıra config'ten gelir, gün/ay sessizce yer değiştirmez: geçersiz değer (ay>12) tarihi boş bırakır.
+# Her biçimin ilk eşleşmesi alınır; geçersizse sonraki tarihe (vade vb.) kayılmaz, tarih boş kalır.
+tarih:
+  sira: GG-AA
+
+# Belge/fiş numarası: etiketler normalize satırda aranır (alternatif regex listesi); hane: numaranın en çok hanesi.
+# Uyarı: etiketlerde yakalama grubu `(...)` kullanma, `(?:...)` kullan (numara 1. yakalama grubundan okunur).
+# tarih ve belge_no bölümlerinde bilinmeyen anahtar hatadır (yazım hatası sessizce yok sayılmaz).
+belge_no:
+  etiketler: ['F[I1T]S\W*N[O0]']
+  hane: 6
+
 # Etiket kuralları. Bir kural, olumlu koşullardan (regex / match / icerir / yakin) herhangi biri
 # sağlanır ve haric eşleşmezse (oran_yok: satırda %oran da yoksa) geçerlidir.
 #   regex: re.search   match: re.match   icerir: düz alt dize
 #   yakin: {kelime, mesafe}  -> satır başı OCR hatasına toleranslı (Levenshtein) eşleşme
+#   sutun: etiketli satırda hangi tutar alınır. -1 = en sağdaki (varsayılan, yazılmasa da), n>0 soldan n., n<0 sağdan |n|.;
+#          ya da {baslik: regex, satir: regex, tolerans: 1.0}: başlık satırının (satir) kutusu (baslik) ile aynı hizadaki tutar;
+#          tutarın yatay kayması en çok başlık kutusu genişliği x tolerans (varsayılan 1.0) olabilir.
+#          Sayma OCR kutusu başınadır ve 1'den başlar (kutu başına en sağdaki tutar): tek kutuya yazılmış
+#          "TOPLAM *100,00 *120,00" tek tutardır (sutun: 1 -> 120, sutun: 2 -> yok).
+#          Ayarlanan sütun satırda yoksa tahmin yürütülmez, kural o satırda eşleşmemiş sayılır.
 toplam_etiketleri:   # öncelik sırasıyla: ilk eşleşen etiketin tutarı alınır
   - regex: 'GENELT[O0]P[L1I]AM'
     yakin: {kelime: GENELTOPLAM, mesafe: 2}
   - ad: toplam
+    sutun: -1
     regex: 'T[O0]P[L1I]AM'
     yakin: {kelime: TOPLAM, mesafe: 1}
     haric: 'ARA|KDV|L[I1]T[O0]P|[I1]ND[I1]R[I1]M|[I1]SK[O0]NT|ADET|PUAN|KAZAN'
@@ -29,6 +52,7 @@ toplam_etiketleri:   # öncelik sırasıyla: ilk eşleşen etiketin tutarı alı
 
 topkdv_etiketleri:
   - ad: topkdv     # "TOPKDV", "TOPLAM KDV", "KDV TOPLAM" ("KDV'Lİ TOPLAM" değil)
+    sutun: -1
     regex: 'T[O0]PKDV|T[O0]PLAMKDV|^KDVT[O0]PLAM'
     yakin: {kelime: TOPKDV, mesafe: 1}
   - icerir: KDVTUTAR   # "KDV TUTARI 3,78"
