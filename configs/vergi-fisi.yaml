@@ -1,0 +1,112 @@
+# Vergi fişi (perakende yazarkasa fişi) ayrıştırma ayarları.
+# Regex'ler tek tırnaklı yazılır (ters bölü işlenmez). Eşleştirme normalize edilmiş metinde yapılır
+# (büyük harf, Türkçe karakterler ASCII, boşluksuz).
+
+# Geçerli KDV oranları (tablo/oran çıkarımı bu kümeden seçer)
+oranlar: [0, 1, 8, 10, 18, 20]
+# Kuruş yuvarlama toleransı
+tolerans: 0.02
+
+esikler:
+  urun_fark: 0.05        # ürün satırı toplamı ile TOPLAM farkı (eksik satır / dağılım çıkarımı)
+  kdv_oran_tol: 0.05     # satırdaki KDV'nin oran×toplamdan sapma toleransı
+  satir_basina_tol: 0.02 # ürün satırlarından çıkan KDV dağılımı için satır başına tolerans
+  satir_birlestirme: 0.55 # OCR kutularını aynı satıra almak için ortanca yükseklik çarpanı
+
+# Etiket kuralları. Bir kural, olumlu koşullardan (regex / match / icerir / yakin) herhangi biri
+# sağlanır ve haric eşleşmezse (oran_yok: satırda %oran da yoksa) geçerlidir.
+#   regex: re.search   match: re.match   icerir: düz alt dize
+#   yakin: {kelime, mesafe}  -> satır başı OCR hatasına toleranslı (Levenshtein) eşleşme
+toplam_etiketleri:   # öncelik sırasıyla: ilk eşleşen etiketin tutarı alınır
+  - regex: 'GENELT[O0]P[L1I]AM'
+    yakin: {kelime: GENELTOPLAM, mesafe: 2}
+  - ad: toplam
+    regex: 'T[O0]P[L1I]AM'
+    yakin: {kelime: TOPLAM, mesafe: 1}
+    haric: 'ARA|KDV|L[I1]T[O0]P|[I1]ND[I1]R[I1]M|[I1]SK[O0]NT|ADET|PUAN|KAZAN'
+  - regex: 'YEKUN|[O0]DENECEK'
+  - match: 'T[O0]P(?![A-Z])'   # "TOP *250,00"
+
+topkdv_etiketleri:
+  - ad: topkdv     # "TOPKDV", "TOPLAM KDV", "KDV TOPLAM" ("KDV'Lİ TOPLAM" değil)
+    regex: 'T[O0]PKDV|T[O0]PLAMKDV|^KDVT[O0]PLAM'
+    yakin: {kelime: TOPKDV, mesafe: 1}
+  - icerir: KDVTUTAR   # "KDV TUTARI 3,78"
+    haric: 'L[I1]T[O0]PLAM|DAH[I1]L'
+  - match: 'K[DO0][VY](?![A-Z])'   # "KDV : 16,90", "KDY #0,00"
+    oran_yok: true
+
+# Kartla ödeme satırı ('KREDİ KARTI', 'BANKA KARTI', 'ORTAK POS'); kart puanı/bakiye satırları hariç
+odeme_satiri:
+  regex: 'ORTAKPOS|KR[E]?D[I1]KART|BANKAKART|KARTENT'
+  haric: 'L[I1]RA|PUAN|BAK[I1]YE|KULLAN|KAZAN|HAM[I1]L|KARTN[O0]'
+
+# Firma adı olamayacak satırlar: başlık, adres, teşekkür vb.
+firma_haric: 'TESEKK[UO]R|YEMEKKART|[A-Z]/[A-Z]{3,}$|[I1]ZN[I1]|KAPSAM|ARSIV|FATURA|BILGIFIS|MAL[I1]DEGER|SETCARD|HOSGELD|KASIYER|TARIH|SAAT|FISNO|TEL:|MERSIS|V\.D|VD:|VD\.|KURUMLAR|VERGI|ADRES|MAH\.|MAHALLE|CAD\.|CADDE|SOK\.|SOKAK|BULV|NO:|/ISTANBUL|ELEKTRONIK|ILETILM'
+
+kdv_tablosu:
+  baslik: 'KDVTUTAR|KDVL[I1]T[O0]PLAM|DAH[I1]LTUTAR|KDV[O0]RAN'
+  tutar_sutunu: TUTAR       # başlıkta KDV tutarı sütununu belirleyen sözcük
+  toplam_sutunu: TOPLAM     # başlıkta KDV'li toplam sütununu belirleyen sözcük
+  bitis: 'MERS[I1]S|KAS[I1]YER|HTTP|WWW'
+
+urun_satirlari:
+  tablo_sonu: 'ARAT[O0]P'            # TOPLAM/TOPKDV'den önce biten ara toplam
+  e_arsiv_sutunu: ['M[I1]KTAR', 'KDV']   # e-Arşiv ürün tablosu başlığı: hepsi aynı satırda geçmeli
+  atla: 'KDVTUTAR|L[I1]T[O0]PLAM|DAH[I1]L'
+  adet_oran: '01|1|10|20'            # "1ADX16.50 %01 8696368944173" (adet x fiyat, oran, barkod)
+  tablo_oranlari: ['0', '1', '01', '8', '10', '18', '20']   # e-Arşiv satırında tek başına oran
+
+# POS slibi (kart ödeme belgesi; "MALİ DEĞERİ YOKTUR") işaretleri
+slip:
+  isaretler: 'ONAYK[O0]D|ONAYN[O0]|BUBELGEY|HAM[I1]L[I1]NUSHA|[I1]SYER[I1]NUSHA|MUSTER[I1]NUSHA|MAL[I1]DEGER|TUTARKARS|BATCHN[O0]|PROV[I1]ZY'
+  tutar: 'TUTAR|SATIS'
+  tutar_haric: 'KARS|KDV'
+
+# Bilinen zincirler: firma satırı okunamazsa resmi unvan buradan gelir
+markalar:
+  - {regex: 'MIGROS', unvan: 'MİGROS TİCARET A.Ş.'}
+  - {regex: 'CARREFOUR', unvan: 'CARREFOURSA CARREFOUR SABANCI TİCARET MERKEZİ A.Ş.'}
+  - {regex: 'A101', unvan: 'A101 YENİ MAĞAZACILIK A.Ş.'}
+  - {regex: 'HAKMAR', unvan: 'HAKMAR MAĞAZACILIK A.Ş.'}
+  - {regex: 'BIMBIRLESIK|WWW\.BIM\.COM', unvan: 'BİM BİRLEŞİK MAĞAZALAR A.Ş.'}
+  - {regex: 'SOKMARKET|WWW\.SOKMARKET', unvan: 'ŞOK MARKETLER TİCARET A.Ş.'}
+  - {regex: 'METROGROSMARKET', unvan: 'METRO GROSMARKET BAKIRKÖY ALIŞVERİŞ HİZMETLERİ İÇ VE DIŞ TİCARET LTD. ŞTİ.'}
+  - {regex: 'TARIMKRED[I1]|K[O0][O0]PERAT[I1]FMARKET', unvan: 'TK TARIM KREDİ PAZ. VE MAR. A.Ş.'}
+
+# Banka unvanları: fişin herhangi bir yerinde geçebilir (sıra önemli)
+bankalar:
+  - {regex: 'Z[I1]RAATKAT[I1]L[I1]M', ad: 'Ziraat Katılım'}
+  - {regex: 'Z[I1]RAAT', ad: 'Ziraat Bankası'}
+  - {regex: 'VAKIFKAT[I1]L[I1]M', ad: 'Vakıf Katılım'}
+  - {regex: 'VAKIFBANK|VAKIFLARBANKAS', ad: 'VakıfBank'}
+  - {regex: 'HALKBANK', ad: 'Halkbank'}
+  - {regex: 'TURK[I1]YE[I1]SBANKAS|[I1]SBANKAS|[I1]SBANK(?!A)', ad: 'İş Bankası'}
+  - {regex: 'GARANT[I1](BBVA|BANK)', ad: 'Garanti BBVA'}
+  - {regex: 'YAP[I1](VE)?KRED[I1]', ad: 'Yapı Kredi'}
+  - {regex: 'AKBANK', ad: 'Akbank'}
+  - {regex: 'QNB|F[I1]NANSBANK', ad: 'QNB'}
+  - {regex: 'DEN[I1]ZBANK', ad: 'DenizBank'}
+  - {regex: 'TURKEKONOM[I1]BANK', ad: 'TEB'}
+  - {regex: '[I1]NGBANK', ad: 'ING'}
+  - {regex: 'KUVEYTTURK', ad: 'Kuveyt Türk'}
+  - {regex: 'TURK[I1]YEF[I1]NANS', ad: 'Türkiye Finans'}
+  - {regex: 'ALBARAKA', ad: 'Albaraka Türk'}
+  - {regex: 'SEKERBANK', ad: 'Şekerbank'}
+  - {regex: 'ODEABANK', ad: 'Odeabank'}
+  - {regex: 'F[I1]BABANKA', ad: 'Fibabanka'}
+  - {regex: 'ANADOLUBANK', ad: 'Anadolubank'}
+  - {regex: 'HSBC', ad: 'HSBC'}
+  - {regex: 'ENPARA', ad: 'Enpara'}
+
+# Kart program adları: sadece kart satırının yakınında aranır (başka anlamda geçebilir)
+kart_programlari:
+  - {regex: 'BONUS', ad: 'Garanti BBVA'}
+  - {regex: 'WORLD', ad: 'Yapı Kredi'}
+  - {regex: 'MAX[I1]MUM', ad: 'İş Bankası'}
+  - {regex: 'AXESS', ad: 'Akbank'}
+  - {regex: 'CARDF[I1]NANS', ad: 'QNB'}
+  - {regex: 'PARAF', ad: 'Halkbank'}
+  - {regex: 'BANKKART', ad: 'Ziraat Bankası'}
+  - {regex: 'ADVANTAGE', ad: 'HSBC'}
+  - {regex: 'SA[GĞ]LAMKART', ad: 'Kuveyt Türk'}

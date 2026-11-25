@@ -1,0 +1,91 @@
+{
+  "sutunlar": [
+    {
+      "alan": "tarih",
+      "baslik": "Tarih",
+      "goster": true
+    },
+    {
+      "alan": "fis_no",
+      "baslik": "Fiş No",
+      "goster": true
+    },
+    {
+      "alan": "firma",
+      "baslik": "Firma Unvanı",
+      "goster": true
+    },
+    {
+      "alan": "vkn",
+      "baslik": "VKN",
+      "goster": true
+    },
+    {
+      "alan": "kdv_oranlari",
+      "baslik": "Matrah %{oran} | KDV %{oran}",
+      "goster": true
+    },
+    {
+      "alan": "kdvsiz",
+      "baslik": "KDV'siz Tutar (%0)",
+      "goster": true
+    },
+    {
+      "alan": "toplam_matrah",
+      "baslik": "Toplam Matrah",
+      "goster": false
+    },
+    {
+      "alan": "topkdv",
+      "baslik": "Toplam KDV",
+      "goster": true
+    },
+    {
+      "alan": "toplam",
+      "baslik": "Genel Toplam",
+      "goster": true
+    },
+    {
+      "alan": "kart_son4",
+      "baslik": "Kart Son 4",
+      "goster": true
+    },
+    {
+      "alan": "banka",
+      "baslik": "Banka",
+      "goster": true
+    },
+    {
+      "alan": "odeme",
+      "baslik": "Ödeme",
+      "goster": false
+    },
+    {
+      "alan": "saat",
+      "baslik": "Saat",
+      "goster": false
+    },
+    {
+      "alan": "kontrol",
+      "baslik": "Kontrol",
+      "goster": true
+    },
+    {
+      "alan": "notlar",
+      "baslik": "Notlar",
+      "goster": false
+    },
+    {
+      "alan": "dosya",
+      "baslik": "Dosya",
+      "goster": false
+    }
+  ],
+  "kdv_oranlari": [
+    1,
+    10,
+    20
+  ],
+  "toplam_satiri": true,
+  "tarih_formati": "DD.MM.YYYY"
+}

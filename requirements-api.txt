@@ -1,0 +1,13 @@
+# Sunucu (API) bağımlılıkları: program + web katmanı
+# Kurulum için sunucu/python_kurulum.sh kullanın: rapidocr, masaüstü OpenCV'yi (opencv-python) de çeker;
+# ekransız sunucuda o sürüm libGL ister, betik onu kaldırıp headless sürümü bırakır.
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.30.0
+opencv-python-headless==5.0.0.93
+pillow==12.3.0
+numpy==2.5.3
+pi-heif==1.4.0
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+PyYAML==6.0.4
