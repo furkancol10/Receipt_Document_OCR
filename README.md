@@ -14,9 +14,11 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt        # Windows: .venv\Scripts\python
 ```
 
-API için `requirements.txt` yerine `requirements-api.txt` kullanın (ekranı olmayan sunucuda `opencv-python-headless` gelir).
+API için `requirements.txt` yerine `requirements-api.txt` kullanın, ikisini aynı venv'e kurmayın (ekranı olmayan sunucuda `opencv-python-headless` gelir).
 
 ## Komut satırı
+
+Önce venv'i etkinleştirin (`source .venv/bin/activate`, Windows: `.venv\Scripts\activate`). `fisler/` klasörünü kendi fiş fotoğraflarınızla siz oluşturursunuz, depoda örnek yoktur.
 
 ```
 python main.py fisler/                   # klasördeki tüm fotoğraflar -> fisler.json

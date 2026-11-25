@@ -1,6 +1,6 @@
 # Sunucu (API) bağımlılıkları: program + web katmanı
-# Kurulum için sunucu/python_kurulum.sh kullanın: rapidocr, masaüstü OpenCV'yi (opencv-python) de çeker;
-# ekransız sunucuda o sürüm libGL ister, betik onu kaldırıp headless sürümü bırakır.
+# `requirements.txt` yerine kullanın, ikisini aynı venv'e kurmayın: rapidocr masaüstü OpenCV'yi (opencv-python) de çeker,
+# ekransız sunucuda o sürüm libGL ister. Çakışırsa: pip uninstall -y opencv-python opencv-python-headless && pip install opencv-python-headless==5.0.0.93
 rapidocr-onnxruntime==1.4.4
 onnxruntime==1.30.0
 opencv-python-headless==5.0.0.93
